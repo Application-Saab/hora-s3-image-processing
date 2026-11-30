@@ -210,6 +210,7 @@ async function handleDriveFolderUpload(
 
   let uploadedImageCount = 0;
   let faceApiBatchCount = 0;
+  let hasNewFileUploaded = false;
 
   console.log("mainFolderId in the handler", mainFolderId)
   console.log("START PROCESSING FIRST ONE FOR THIS ORDER II ------------>>>>>>>>>>", orderId);
@@ -450,7 +451,7 @@ async function handleDriveFolderUpload(
           }
           console.log("STEP 8 DB INSERT DONE", file.name);
           uploadedImageCount++;
-
+          hasNewFileUploaded = true;
 
           if (uploadedImageCount % 20 === 0) {
             faceApiBatchCount++;
@@ -579,7 +580,7 @@ async function handleDriveFolderUpload(
             throw error;
           }
           console.log("STEP 8 VIDEO DB INSERT DONE", file.name)
-
+          hasNewFileUploaded = true;
 
           if (filePath && fs.existsSync(filePath)) {
             console.log("DELETE VIDEO START");
@@ -679,7 +680,8 @@ async function handleDriveFolderUpload(
         },
         {
           $set: {
-            status: "failed"
+            status: "failed",
+            statusReason: err.message || "Unknown upload error"
           },
           $inc: {
             retryCount: 1
@@ -841,10 +843,39 @@ async function handleDriveFolderUpload(
     }
   );
 
-  await FolderModel.updateOne(
-    { _id: mainFolderId },
-    { $set: { status: "done" } }
-  );
+  if (failCount === 0 && finalSuccessCount === totalDriveFiles) {
+    await FolderModel.updateOne(
+      { _id: mainFolderId },
+      {
+        $set: {
+          status: "done",
+          statusReason: null
+        }
+      }
+    );
+
+    console.log("Folder status set to done:", mainFolderId);
+
+  } else {
+    const failureReason = failedFiles.length
+      ? failedFiles
+        .map(f => `${f.fileName}: ${f.error}`)
+        .join(" | ")
+        .slice(0, 2000)
+      : `Upload incomplete. Total files: ${totalDriveFiles}, Uploaded: ${finalSuccessCount}, Failed: ${failCount}`;
+
+    await FolderModel.updateOne(
+      { _id: mainFolderId },
+      {
+        $set: {
+          status: "failed",
+          statusReason: failureReason
+        }
+      }
+    );
+
+    console.log("Folder status set to failed:", failureReason);
+  }
 
   console.log(`Folder status set to "done" for mainFolderId: ${mainFolderId}`);
 
@@ -856,6 +887,8 @@ async function handleDriveFolderUpload(
   const tracking = updatedOrder?.whatsappTemplateTracking?.[0];
 
   // FIRST MESSAGE: Only HOST
+  if (hasNewFileUploaded) {
+
   if (!tracking?.colorCorrectedSend) {
 
     if (updatedOrder?.phone_no) {
@@ -937,7 +970,7 @@ async function handleDriveFolderUpload(
       }
     }
   }
-
+}
 
   return results;
   // await new Promise(resolve => setImmediate(resolve));

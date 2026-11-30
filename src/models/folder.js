@@ -65,6 +65,11 @@ const FolderSchema = new mongoose.Schema(
       default: "processing"
     },
 
+    statusReason: {
+      type: String,
+      default: null
+    },
+
     subFolders: [
       {
         _id: {
