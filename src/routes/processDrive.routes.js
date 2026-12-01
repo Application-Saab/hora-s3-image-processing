@@ -3,8 +3,10 @@ const router = express.Router();
 const { handleDriveFolderUpload, uploadSingleImage, processSupplierS3Folder, processSupplierOrderS3Folder } = require("../services/drive.service");
 const Folder = require("../models/folder");
 const Order = require("../models/order");
-const User = require("../models/user")
+const User = require("../models/user");
+const EventinvitesModel = require("../models/event-invite");
 const fs = require("fs");
+const { sendWhatsApp } = require("../utils/whatsappservice");
 const { uploadFileToS3, generateThumbnail, upload, generateVideoPreview, getVideoDuration, resizeImage } = require("../utils/auth.util");
 const { initiateMultipartUpload, completeMultipartUpload } = require('./videoUpload');
 const multer = require("multer");
@@ -981,6 +983,34 @@ router.post("/upload", upload.array("files"), async (req, res) => {
           isWeblink === "true"
         ) {
           try {
+
+
+            // PASTE EVENT NAME CODE HERE
+            let eventName = "";
+
+            if (folder.eventId) {
+              const eventDoc = await EventinvitesModel.findById(folder.eventId).lean();
+
+              if (eventDoc?.hostName) {
+                eventName = eventDoc.hostName;
+              }
+            }
+
+            if (!eventName) {
+              const order = await Order.findOne({
+                order_id: folder.orderId,
+              }).lean();
+
+              if (order?.eventName) {
+                eventName = order.eventName;
+              }
+            }
+
+            if (!eventName || !eventName.trim()) {
+              console.log("[WEBLINK WHATSAPP] Event name not found. Skipping WhatsApp.");
+            }
+            else {
+
             // Get host + guest IDs from folder
             const folderWithViewers = await Folder.findById(mainFolderId)
               .select("viewedBy")
@@ -1005,20 +1035,18 @@ router.post("/upload", upload.array("files"), async (req, res) => {
               .map((phone) => String(phone).trim())
               .filter((phone, index, arr) => arr.indexOf(phone) === index);
 
-            const whatsappLink = `YOUR_EXISTING_WEBLINK_URL`;
-
             const results = await Promise.all(
               phoneNumbers.map((mobile) =>
                 sendWhatsApp(
                   mobile,
-                  "YOUR_SECOND_TEMPLATE_NAME",
-                  folderName,
-                  whatsappLink
+                  "event_capsule_update",
+                  eventName
                 )
               )
             );
 
             console.log("[WEBLINK WHATSAPP] Results:", results);
+          }
           } catch (whatsappError) {
             console.error(
               "[WEBLINK WHATSAPP] Error:",

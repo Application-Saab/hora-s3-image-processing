@@ -1,12 +1,27 @@
+
 const axios = require("axios");
 
-const sendWhatsApp = async (mobile, templateName, orderId, link) => {
+const sendWhatsApp = async (
+    mobile,
+    templateName,
+    orderId,
+    link
+) => { 
     console.log("=================================");
     console.log("[WHATSAPP SEND START]");
 
     let formatted = mobile.toString().startsWith("+91")
         ? mobile.toString()
         : "+91" + mobile.toString();
+
+    // Different templates have different placeholders
+    const placeholders =
+        templateName === "event_capsule_update"
+            ? [String(orderId)]
+            : [
+                String(orderId),
+                String(link)
+            ];
 
     const payload = {
         messages: [
@@ -18,10 +33,7 @@ const sendWhatsApp = async (mobile, templateName, orderId, link) => {
                     language: "en",
                     templateData: {
                         body: {
-                            placeholders: [
-                                String(orderId), // Order status
-                                String(link),     // Source
-                            ]
+                            placeholders
                         }
                     }
                 }
