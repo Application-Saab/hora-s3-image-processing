@@ -76,6 +76,16 @@ const weblinkSchema = new mongoose.Schema(
       trim: true,
     },
 
+    smallThumbnailUrl: {
+      type: String,
+      default: "",
+    },
+
+    smallThumbnailKey: {
+      type: String,
+      default: "",
+    },
+
     videoClipUrl: {
       type: String,
       trim: true,

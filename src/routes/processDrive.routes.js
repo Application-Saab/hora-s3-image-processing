@@ -4,7 +4,7 @@ const { handleDriveFolderUpload, uploadSingleImage, processSupplierS3Folder, pro
 const Folder = require("../models/folder");
 const Order = require("../models/order");
 const fs = require("fs");
-const { uploadFileToS3, generateThumbnail, upload, generateVideoPreview, getVideoDuration, resizeImage } = require("../utils/auth.util");
+const { uploadFileToS3, generateThumbnail, upload, generateVideoPreview, getVideoDuration, resizeImage, generateThumbnailVenue } = require("../utils/auth.util");
 const { initiateMultipartUpload, completeMultipartUpload } = require('./videoUpload');
 const multer = require("multer");
 const path = require("path");
@@ -1281,6 +1281,238 @@ router.post("/resize-and-clean-original-images", async (req, res) => {
     });
   }
 });
+
+
+router.post("/generate-small-thumbnails-for-capsuleSlider", async (req, res) => {
+  const { mainFolderIds } = req.body;
+
+  if (
+    !Array.isArray(mainFolderIds) ||
+    !mainFolderIds.length ||
+    mainFolderIds.length > 10
+  ) {
+    return res.status(400).json({
+      success: false,
+      message: "Please provide 1 to 10 mainFolderIds",
+    });
+  }
+
+  const folderIds = [
+    ...new Set(
+      mainFolderIds
+        .filter((id) => typeof id === "string")
+        .map((id) => id.trim())
+        .filter(Boolean)
+    ),
+  ];
+
+  if (!folderIds.length) {
+    return res.status(400).json({
+      success: false,
+      message: "Valid mainFolderIds are required",
+    });
+  }
+
+  res.status(202).json({
+    success: true,
+    message: "Small thumbnail migration started",
+    totalFolders: folderIds.length,
+    mainFolderIds: folderIds,
+  });
+
+  // Background migration
+  (async () => {
+    let totalProcessed = 0;
+    let totalFailed = 0;
+    let totalSkipped = 0;
+
+    for (const mainFolderId of folderIds) {
+      console.log(`\nStarting folder: ${mainFolderId}`);
+
+      let folderProcessed = 0;
+      let folderFailed = 0;
+      let folderSkipped = 0;
+
+      try {
+        const items = await Weblink.find({
+          mainFolderId,
+          type: "image",
+          status: "done",
+        }).select(
+          "_id originalKey smallThumbnailKey smallThumbnailUrl"
+        );
+
+        console.log(
+          `Found ${items.length} images in folder ${mainFolderId}`
+        );
+
+        for (const item of items) {
+          let inputFilePath = null;
+          let outputFilePath = null;
+
+          try {
+            const originalKey = item.originalKey;
+
+            // Original key missing
+            if (!originalKey) {
+              folderSkipped++;
+              totalSkipped++;
+              continue;
+            }
+
+            // Already generated
+            if (
+              item.smallThumbnailKey &&
+              item.smallThumbnailUrl
+            ) {
+              folderSkipped++;
+              totalSkipped++;
+              continue;
+            }
+
+            console.log(`Processing image: ${item._id}`);
+
+            // 1. Download original image from S3
+            const getResponse = await s3Client.send(
+              new GetObjectCommand({
+                Bucket: BUCKET_NAME,
+                Key: originalKey,
+              })
+            );
+
+            const imageBuffer = await streamToBuffer(
+              getResponse.Body
+            );
+
+            const tempId = item._id.toString();
+
+            inputFilePath = path.join(
+              os.tmpdir(),
+              `small_input_${tempId}.webp`
+            );
+
+            outputFilePath = path.join(
+              os.tmpdir(),
+              `small_output_${tempId}.webp`
+            );
+
+            fs.writeFileSync(inputFilePath, imageBuffer);
+
+            // 2. Generate 150x150 thumbnail
+            await generateThumbnailVenue(
+              inputFilePath,
+              outputFilePath,
+              0,
+              {
+                width: 150,
+                height: 150,
+                quality: 75,
+                fit: "cover",
+              }
+            );
+
+            // 3. Create new S3 key
+            const keyParts = originalKey.split("/");
+            const fileName = keyParts.pop();
+
+            const folderPrefix = keyParts.join("/");
+
+            const baseName = fileName.replace(/\.[^.]+$/, "");
+
+            const smallThumbnailKey =
+              `${folderPrefix}/small_thumbnails/${baseName}_150.webp`;
+
+            // 4. Upload thumbnail to S3
+            const thumbnailBuffer = fs.readFileSync(
+              outputFilePath
+            );
+
+            await s3Client.send(
+              new PutObjectCommand({
+                Bucket: BUCKET_NAME,
+                Key: smallThumbnailKey,
+                Body: thumbnailBuffer,
+                ContentType: "image/webp",
+              })
+            );
+
+            // 5. Create thumbnail URL
+            const smallThumbnailUrl =
+              `https://${BUCKET_NAME}.s3.eu-north-1.amazonaws.com/${smallThumbnailKey
+                .split("/")
+                .map(encodeURIComponent)
+                .join("/")}`;
+
+            // 6. Update only new fields
+            await Weblink.updateOne(
+              { _id: item._id },
+              {
+                $set: {
+                  smallThumbnailUrl,
+                  smallThumbnailKey,
+                },
+              }
+            );
+
+            folderProcessed++;
+            totalProcessed++;
+
+            console.log(
+              `Thumbnail generated successfully: ${item._id}`
+            );
+
+          } catch (singleFileError) {
+            console.error(
+              `Image failed ${item._id}:`,
+              singleFileError.message
+            );
+
+            folderFailed++;
+            totalFailed++;
+
+          } finally {
+            // Delete local temporary files only
+            if (
+              inputFilePath &&
+              fs.existsSync(inputFilePath)
+            ) {
+              fs.unlinkSync(inputFilePath);
+            }
+
+            if (
+              outputFilePath &&
+              fs.existsSync(outputFilePath)
+            ) {
+              fs.unlinkSync(outputFilePath);
+            }
+          }
+        }
+
+      } catch (folderError) {
+        console.error(
+          `Folder failed ${mainFolderId}:`,
+          folderError.message
+        );
+      }
+
+      console.log(`Folder completed: ${mainFolderId}`, {
+        folderProcessed,
+        folderFailed,
+        folderSkipped,
+      });
+    }
+
+    console.log("ALL THUMBNAIL MIGRATION COMPLETED", {
+      totalFolders: folderIds.length,
+      totalProcessed,
+      totalFailed,
+      totalSkipped,
+    });
+  })().catch((error) => {
+    console.error("Migration background error:", error);
+  });
+});
+
 
 router.post('/initiate', initiateMultipartUpload);
 router.post('/complete', completeMultipartUpload);
