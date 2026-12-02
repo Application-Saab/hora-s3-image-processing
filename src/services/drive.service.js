@@ -5,6 +5,7 @@ const WebLink = require("../models/weblink-images.js");
 const OrderModel = require("../models/order.js")
 const { sendWhatsApp } = require('../utils/whatsappservice.js');
 const FolderModel = require("../models/folder.js");
+const EventinvitesModel = require("../models/event-invite.js");
 const FormData = require("form-data");
 const AWS = require("aws-sdk");
 const { emitToSupplier } = require("../../socket.js"); 
@@ -979,20 +980,22 @@ async function handleDriveFolderUpload(
 
         // STEP 4: HOST + GUEST PHONE NUMBERS
         const phoneNumbers = [
-          updatedOrder?.phone_no || phoneNo,
+          updatedOrder?.phone_no,
+          phoneNo,
           ...users.map(user => user.phone)
         ]
           .filter(Boolean)
           .map(phone => String(phone).trim())
-          .filter((phone, index, arr) =>
-            arr.indexOf(phone) === index
-          );
+          .filter(Boolean);
+
+        const uniquePhoneNumbers = [...new Set(phoneNumbers)];
+
 
         // STEP 5: SEND EVENT CAPSULE UPDATE
-        if (phoneNumbers.length > 0) {
+        if (uniquePhoneNumbers.length > 0) {
 
           const results = await Promise.all(
-            phoneNumbers.map(mobile =>
+            uniquePhoneNumbers.map(mobile =>
               sendWhatsApp(
                 mobile,
                 "event_capsule_update",
@@ -1013,7 +1016,7 @@ async function handleDriveFolderUpload(
 
           console.log(
             "[WEBLINK WHATSAPP] Total recipients:",
-            phoneNumbers.length
+            uniquePhoneNumbers.length
           );
 
         }

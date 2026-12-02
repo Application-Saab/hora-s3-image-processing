@@ -1027,16 +1027,26 @@ router.post("/upload", upload.array("files"), async (req, res) => {
               .select("phone")
               .lean();
 
+              // Get order phone number
+              const order = await Order.findOne({
+                order_id: folder.orderId,
+              })
+                .select("phone_no")
+                .lean();
+
             const phoneNumbers = [
               phoneNo,
+              order?.phone_no,
               ...users.map((user) => user.phone),
             ]
               .filter(Boolean)
               .map((phone) => String(phone).trim())
-              .filter((phone, index, arr) => arr.indexOf(phone) === index);
+              .filter(Boolean);
+
+              const uniquePhoneNumbers = [...new Set(phoneNumbers)];
 
             const results = await Promise.all(
-              phoneNumbers.map((mobile) =>
+              uniquePhoneNumbers.map((mobile) =>
                 sendWhatsApp(
                   mobile,
                   "event_capsule_update",
