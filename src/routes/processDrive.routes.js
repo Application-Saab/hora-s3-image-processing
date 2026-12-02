@@ -104,7 +104,7 @@ router.post("/process-drive", async (req, res) => {
       console.log("✅ Drive processing completed:", vendorId);
     } catch (err) {
       console.error("❌ Drive processing failed:", err.message);
-      await FolderModel.updateOne(
+      await Folder.updateOne(
         { _id: mainFolderId },
         {
           $set: {

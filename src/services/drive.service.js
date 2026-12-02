@@ -886,91 +886,144 @@ async function handleDriveFolderUpload(
 
   const tracking = updatedOrder?.whatsappTemplateTracking?.[0];
 
-  // FIRST MESSAGE: Only HOST
+  // WhatsApp only when at least one NEW file uploaded
   if (hasNewFileUploaded) {
 
-  if (!tracking?.colorCorrectedSend) {
+    // ==========================================
+    // FIRST MESSAGE: HOST ONLY
+    // ==========================================
+    if (!tracking?.colorCorrectedSend) {
 
-    if (updatedOrder?.phone_no) {
-      const sent = await sendWhatsApp(
-        updatedOrder.phone_no,
-        "weblink_v12",
-        updatedOrderId,
-        whatsappLink
-      );
+      if (updatedOrder?.phone_no) {
 
-      if (sent) {
-        await OrderModel.updateOne(
-          { order_id: orderId },
-          {
-            $set: {
-              "whatsappTemplateTracking.0.colorCorrectedSend": true
-            }
-          }
+        const sent = await sendWhatsApp(
+          updatedOrder.phone_no,
+          "weblink_v12",
+          updatedOrderId,
+          whatsappLink
         );
 
-        console.log("First WhatsApp template sent to HOST");
+        if (sent) {
+
+          await OrderModel.updateOne(
+            { order_id: orderId },
+            {
+              $set: {
+                "whatsappTemplateTracking.0.colorCorrectedSend": true
+              }
+            }
+          );
+
+          console.log("FIRST WHATSAPP SENT TO HOST");
+          console.log("colorCorrectedSend SET TO TRUE");
+
+        }
       }
+
     }
 
-  }
-  // SECOND MESSAGE: HOST + GUESTS
-  else if (!tracking?.colorCorrectedTemplateSent) {
+    // ==========================================
+    // SECOND MESSAGE: HOST + GUESTS
+    // ==========================================
+    else if (tracking?.colorCorrectedSend === true) {
 
-    const folder = await FolderModel.findById(mainFolderId)
-      .select("viewedBy")
-      .lean();
+      // STEP 1: GET EVENT NAME
+      let eventName = "";
 
-    const userIds = [
-      ...new Set(
-        (folder?.viewedBy || [])
-          .map(item => String(item.userId))
-          .filter(Boolean)
-      )
-    ];
+      const folder = await FolderModel.findById(mainFolderId)
+        .select("eventId viewedBy")
+        .lean();
 
-    const users = await UserModel.find({
-      _id: { $in: userIds }
-    })
-      .select("phone")
-      .lean();
+      if (folder?.eventId) {
 
-    const mobileNumbers = [
-      ...new Set(
-        users
-          .map(user => user.phone)
-          .filter(Boolean)
-      )
-    ];
+        const eventDoc = await EventinvitesModel
+          .findById(folder.eventId)
+          .lean();
 
-    if (mobileNumbers.length > 0) {
+        if (eventDoc?.hostName) {
+          eventName = eventDoc.hostName;
+        }
+      }
 
-      const results = await Promise.all(
-        mobileNumbers.map(mobile =>
-          sendWhatsApp(
-            mobile,
-            "NEW_TEMPLATE_NAME",
-            updatedOrderId,
-            whatsappLink
+      // FALLBACK: ORDER EVENT NAME
+      if (!eventName) {
+
+        if (updatedOrder?.eventName) {
+          eventName = updatedOrder.eventName;
+        }
+      }
+
+      if (!eventName || !eventName.trim()) {
+
+        console.log(
+          "[WEBLINK WHATSAPP] Event name not found. Skipping WhatsApp."
+        );
+
+      } else {
+
+        // STEP 2: GET HOST + GUEST IDS
+        const viewerIds = [
+          ...new Set(
+            (folder?.viewedBy || [])
+              .map(viewer => String(viewer.userId))
+              .filter(Boolean)
           )
-        )
-      );
+        ];
 
-      if (results.every(Boolean)) {
-        await OrderModel.updateOne(
-          { order_id: orderId },
-          {
-            $set: {
-              "whatsappTemplateTracking.0.colorCorrectedTemplateSent": true
-            }
-          }
-        );
+        // STEP 3: GET GUEST PHONE NUMBERS
+        const users = await UserModel.find({
+          _id: { $in: viewerIds }
+        })
+          .select("phone")
+          .lean();
 
-        console.log("Second WhatsApp template sent to HOST + GUESTS");
+        // STEP 4: HOST + GUEST PHONE NUMBERS
+        const phoneNumbers = [
+          updatedOrder?.phone_no || phoneNo,
+          ...users.map(user => user.phone)
+        ]
+          .filter(Boolean)
+          .map(phone => String(phone).trim())
+          .filter((phone, index, arr) =>
+            arr.indexOf(phone) === index
+          );
+
+        // STEP 5: SEND EVENT CAPSULE UPDATE
+        if (phoneNumbers.length > 0) {
+
+          const results = await Promise.all(
+            phoneNumbers.map(mobile =>
+              sendWhatsApp(
+                mobile,
+                "event_capsule_update",
+                eventName
+              )
+            )
+          );
+
+          console.log(
+            "[WEBLINK WHATSAPP] Event capsule results:",
+            results
+          );
+
+          console.log(
+            "[WEBLINK WHATSAPP] Event:",
+            eventName
+          );
+
+          console.log(
+            "[WEBLINK WHATSAPP] Total recipients:",
+            phoneNumbers.length
+          );
+
+        }
+
       }
+
     }
+
   }
-}
+
 
   return results;
   // await new Promise(resolve => setImmediate(resolve));
