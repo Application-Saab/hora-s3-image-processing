@@ -158,7 +158,7 @@ async function detectImageOrientation(filePath) {
     );
 
     const response = await axios.post(
-      "https://horaservices.com/face-api/detect-orientation",
+      "https://horaservices.com/face-api/detect-orientation22",
       formData,
       {
         headers: formData.getHeaders(),
@@ -503,6 +503,15 @@ async function handleDriveFolderUpload(
                   thumbnailImageUrl: thumb?.Location || null,
                   thumbnailKey: thumb?.Key || null,
 
+
+                        // 150px image
+      smallThumbnailUrl: res150?.Location || null,
+      smallThumbnailKey: res150?.Key || null,
+
+      // 306px image
+      mediumThumbnailUrl: res306?.Location || null,
+      mediumThumbnailKey: res306?.Key || null,
+
                   videoClipUrl: null,
                   videoClipKey: null,
 
@@ -537,7 +546,7 @@ async function handleDriveFolderUpload(
               formData.append("isLastBatch", "false");
 
               await axios.post(
-                "https://horaservices.com/face-api/count-unique-persons",
+                "https://horaservices.com/face-api/count-unique-persons22",
                 formData,
                 {
                   headers: formData.getHeaders
@@ -901,7 +910,7 @@ async function handleDriveFolderUpload(
       formData.append("isLastBatch", "true");
 
       const faceResponse = await axios.post(
-        "https://horaservices.com/face-api/count-unique-persons",
+        "https://horaservices.com/face-api/count-unique-persons22",
         formData,
         {
           headers: formData.getHeaders
@@ -1572,7 +1581,7 @@ async function processSupplierOrderS3Folder({
       formData.append("isLastBatch", String(isLastBatch));
 
       const response = await axios.post(
-        "https://horaservices.com/face-api/count-unique-persons",
+        "https://horaservices.com/face-api/count-unique-persons22",
         formData,
         { headers: formData.getHeaders(), timeout: 120000 }
       );
