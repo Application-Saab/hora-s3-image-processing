@@ -8,6 +8,9 @@ const FolderModel = require("../models/folder.js");
 const FormData = require("form-data");
 const AWS = require("aws-sdk");
 const { emitToSupplier } = require("../../socket.js"); 
+const sharp = require("sharp");
+const ort = require("onnxruntime-node");
+// https://github.com/duartebarbosadev/deep-image-orientation-detection/releases/tag/v2?utm_source=chatgpt.com
 const {
   generateThumbnail,
   resizeImage,
@@ -142,56 +145,162 @@ async function getDriveCountSequentially(folderId, orderId) {
 
 }
 
+
+// Load model only once. Reuse it for every image.
+let orientationSessionPromise = null;
+
 async function detectImageOrientation(filePath) {
+  const startTime = Date.now();
+
   try {
-    console.log(
-      "🤖 ORIENTATION API START:",
-      filePath
-    );
+    console.log("\n===================================");
+    console.log("🤖 ONNX ORIENTATION START");
+    console.log("File:", filePath);
+    console.log("===================================");
 
-    const formData = new FormData();
+    // STEP 1: Load ONNX model only once
+    if (!orientationSessionPromise) {
+      const modelPath = path.resolve(
+        process.cwd(),
+        "models/orientation_model_v2_0.9882.onnx"
+      );
 
-    formData.append(
-      "file",
-      fs.createReadStream(filePath)
-    );
+      console.log("🤖 Loading orientation model:", modelPath);
 
-    const response = await axios.post(
-      "https://horaservices.com/face-api/detect-orientation",
-      formData,
-      {
-        headers: formData.getHeaders(),
+      orientationSessionPromise = ort.InferenceSession.create(modelPath, {
+        executionProviders: ["cpu"],
+        intraOpNumThreads: 1,
+        interOpNumThreads: 1
+      });
+    }
 
-        maxContentLength: Infinity,
-        maxBodyLength: Infinity,
+    const session = await orientationSessionPromise;
 
-        timeout: 120000
+    // STEP 2: Preprocess image (same as local test)
+    const { data, info } = await sharp(filePath)
+      .resize(416, 416, { fit: "cover" })
+      .extract({
+        left: 16,
+        top: 16,
+        width: 384,
+        height: 384
+      })
+      .removeAlpha()
+      .toColourspace("srgb")
+      .raw()
+      .toBuffer({ resolveWithObject: true });
+
+    if (info.channels !== 3) {
+      throw new Error(
+        `Expected 3 RGB channels, received ${info.channels}`
+      );
+    }
+
+    // STEP 3: ImageNet normalization
+    const means = [0.485, 0.456, 0.406];
+    const stds = [0.229, 0.224, 0.225];
+
+    const input = new Float32Array(3 * 384 * 384);
+
+    for (let y = 0; y < 384; y++) {
+      for (let x = 0; x < 384; x++) {
+        for (let c = 0; c < 3; c++) {
+          const pixel =
+            data[(y * 384 + x) * 3 + c] / 255;
+
+          input[c * 384 * 384 + y * 384 + x] =
+            (pixel - means[c]) / stds[c];
+        }
       }
+    }
+
+    // STEP 4: ONNX inference
+    const tensor = new ort.Tensor(
+      "float32",
+      input,
+      [1, 3, 384, 384]
     );
 
-    console.log(
-      "🤖 ORIENTATION API RESPONSE:",
-      response.data
+    const result = await session.run({
+      input: tensor
+    });
+
+    const scores = Array.from(result.output.data);
+
+    const predictedClass = scores.indexOf(
+      Math.max(...scores)
     );
 
-    return response.data;
+    // STEP 5: Convert class into correction rotation
+    const rotationMap = {
+      0: 0,
+      1: 90,
+      2: 180,
+      3: 270
+    };
+
+    if (rotationMap[predictedClass] === undefined) {
+      throw new Error(
+        `Unexpected ONNX class: ${predictedClass}`
+      );
+    }
+
+    // Softmax confidence
+    const maxScore = Math.max(...scores);
+
+    const expScores = scores.map(
+      score => Math.exp(score - maxScore)
+    );
+
+    const confidence =
+      expScores[predictedClass] /
+      expScores.reduce((sum, value) => sum + value, 0);
+
+    const rotation = rotationMap[predictedClass];
+
+    console.log("\n========== ONNX RESULT ==========");
+    console.log("Raw scores:", scores);
+    console.log("Predicted class:", predictedClass);
+    console.log("Correction rotation:", rotation);
+    console.log("Confidence:", (confidence * 100).toFixed(2) + "%");
+    console.log("Processing time:", Date.now() - startTime, "ms");
+    console.log("=================================\n");
+
+    return {
+      success: true,
+      rotation,
+      confidence,
+      autoRotated: false,
+      predictedClass,
+      scores,
+      reason: "onnx_prediction"
+    };
 
   } catch (error) {
-
     console.error(
-      "❌ ORIENTATION API ERROR:",
-      error?.response?.data ||
-      error.message
+      "❌ ONNX ORIENTATION ERROR:",
+      error?.message || error
     );
+
+    // Allow model loading to be retried if initialization failed
+    if (orientationSessionPromise) {
+      try {
+        await orientationSessionPromise;
+      } catch {
+        orientationSessionPromise = null;
+      }
+    }
+
     return {
       success: false,
       rotation: 0,
       confidence: 0,
       autoRotated: false,
-      reason: "orientation_api_failed"
+      reason: "onnx_orientation_failed"
     };
   }
 }
+
 
 async function handleDriveFolderUpload(
   folderUrl,
@@ -359,10 +468,10 @@ async function handleDriveFolderUpload(
           const rotation =
             Number(orientationResult?.rotation || 0);
 
-          console.log("PYTHON ROTATION:", rotation);
-          console.log("PYTHON CONFIDENCE:", orientationResult?.confidence);
-          console.log("PYTHON FACES:", orientationResult?.faces);
-          console.log("PYTHON REASON:", orientationResult?.reason);
+          console.log("ONNX ROTATION:", rotation);
+          console.log("ONNX CONFIDENCE:", orientationResult?.confidence);
+          console.log("ONNX FACES:", orientationResult?.faces);
+          console.log("ONNX REASON:", orientationResult?.reason);
 
           // STEP 5: Rotate same 2880 file
           await rotateImageInPlace(path2880, rotation);
