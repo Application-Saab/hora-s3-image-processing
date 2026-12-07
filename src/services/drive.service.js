@@ -146,7 +146,6 @@ async function getDriveCountSequentially(folderId, orderId) {
 }
 
 
-// Load model only once. Reuse it for every image.
 let orientationSessionPromise = null;
 
 async function detectImageOrientation(filePath) {
