@@ -117,6 +117,10 @@ const weblinkSchema = new mongoose.Schema(
     },
     downloadCount: { type: Number, default: 0 },
     shareCount: { type: Number, default: 0 },
+    statusReason: {
+      type: String,
+      default: null
+    },
   },
   {
     timestamps: true,

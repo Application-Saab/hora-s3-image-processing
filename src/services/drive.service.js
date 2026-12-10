@@ -5,9 +5,11 @@ const WebLink = require("../models/weblink-images.js");
 const OrderModel = require("../models/order.js")
 const { sendWhatsApp } = require('../utils/whatsappservice.js');
 const FolderModel = require("../models/folder.js");
+const EventinvitesModel = require("../models/event-invite.js");
 const FormData = require("form-data");
 const AWS = require("aws-sdk");
 const { emitToSupplier } = require("../../socket.js"); 
+const UserModel = require("../models/user.js");
 const sharp = require("sharp");
 const ort = require("onnxruntime-node");
 // https://github.com/duartebarbosadev/deep-image-orientation-detection/releases/tag/v2?utm_source=chatgpt.com
@@ -317,6 +319,7 @@ async function handleDriveFolderUpload(
 
   let uploadedImageCount = 0;
   let faceApiBatchCount = 0;
+  let hasNewFileUploaded = false;
 
   console.log("mainFolderId in the handler", mainFolderId)
   console.log("START PROCESSING FIRST ONE FOR THIS ORDER II ------------>>>>>>>>>>", orderId);
@@ -557,7 +560,7 @@ async function handleDriveFolderUpload(
           }
           console.log("STEP 8 DB INSERT DONE", file.name);
           uploadedImageCount++;
-
+          hasNewFileUploaded = true;
 
           if (uploadedImageCount % 20 === 0) {
             faceApiBatchCount++;
@@ -686,7 +689,7 @@ async function handleDriveFolderUpload(
             throw error;
           }
           console.log("STEP 8 VIDEO DB INSERT DONE", file.name)
-
+          hasNewFileUploaded = true;
 
           if (filePath && fs.existsSync(filePath)) {
             console.log("DELETE VIDEO START");
@@ -786,7 +789,8 @@ async function handleDriveFolderUpload(
         },
         {
           $set: {
-            status: "failed"
+            status: "failed",
+            statusReason: err.message || "Unknown upload error"
           },
           $inc: {
             retryCount: 1
@@ -948,10 +952,39 @@ async function handleDriveFolderUpload(
     }
   );
 
-  await FolderModel.updateOne(
-    { _id: mainFolderId },
-    { $set: { status: "done" } }
-  );
+  if (failCount === 0 && finalSuccessCount === totalDriveFiles) {
+    await FolderModel.updateOne(
+      { _id: mainFolderId },
+      {
+        $set: {
+          status: "done",
+          statusReason: null
+        }
+      }
+    );
+
+    console.log("Folder status set to done:", mainFolderId);
+
+  } else {
+    const failureReason = failedFiles.length
+      ? failedFiles
+        .map(f => `${f.fileName}: ${f.error}`)
+        .join(" | ")
+        .slice(0, 2000)
+      : `Upload incomplete. Total files: ${totalDriveFiles}, Uploaded: ${finalSuccessCount}, Failed: ${failCount}`;
+
+    await FolderModel.updateOne(
+      { _id: mainFolderId },
+      {
+        $set: {
+          status: "failed",
+          statusReason: failureReason
+        }
+      }
+    );
+
+    console.log("Folder status set to failed:", failureReason);
+  }
 
   console.log(`Folder status set to "done" for mainFolderId: ${mainFolderId}`);
 
@@ -959,9 +992,149 @@ async function handleDriveFolderUpload(
 
   const whatsappLink = `https://horaservices.com`;
 
-  if (updatedOrder?.phone_no) {
-    await sendWhatsApp(updatedOrder.phone_no, updatedOrderId, whatsappLink);
+
+  const tracking = updatedOrder?.whatsappTemplateTracking?.[0];
+
+  // WhatsApp only when at least one NEW file uploaded
+  if (hasNewFileUploaded) {
+
+    // ==========================================
+    // FIRST MESSAGE: HOST ONLY
+    // ==========================================
+    if (!tracking?.colorCorrectedSend) {
+
+      if (updatedOrder?.phone_no) {
+
+        const sent = await sendWhatsApp(
+          updatedOrder.phone_no,
+          "weblink_v12",
+          updatedOrderId,
+          whatsappLink
+        );
+
+        if (sent) {
+
+          await OrderModel.updateOne(
+            { order_id: orderId },
+            {
+              $set: {
+                "whatsappTemplateTracking.0.colorCorrectedSend": true
+              }
+            }
+          );
+
+          console.log("FIRST WHATSAPP SENT TO HOST");
+          console.log("colorCorrectedSend SET TO TRUE");
+
+        }
+      }
+
+    }
+
+    // ==========================================
+    // SECOND MESSAGE: HOST + GUESTS
+    // ==========================================
+    else if (tracking?.colorCorrectedSend === true) {
+
+      // STEP 1: GET EVENT NAME
+      let eventName = "";
+
+      const folder = await FolderModel.findById(mainFolderId)
+        .select("eventId viewedBy")
+        .lean();
+
+      if (folder?.eventId) {
+
+        const eventDoc = await EventinvitesModel
+          .findById(folder.eventId)
+          .lean();
+
+        if (eventDoc?.hostName) {
+          eventName = eventDoc.hostName;
+        }
+      }
+
+      // FALLBACK: ORDER EVENT NAME
+      if (!eventName) {
+
+        if (updatedOrder?.eventName) {
+          eventName = updatedOrder.eventName;
+        }
+      }
+
+      if (!eventName || !eventName.trim()) {
+
+        console.log(
+          "[WEBLINK WHATSAPP] Event name not found. Skipping WhatsApp."
+        );
+
+      } else {
+
+        // STEP 2: GET HOST + GUEST IDS
+        const viewerIds = [
+          ...new Set(
+            (folder?.viewedBy || [])
+              .map(viewer => String(viewer.userId))
+              .filter(Boolean)
+          )
+        ];
+
+        // STEP 3: GET GUEST PHONE NUMBERS
+        const users = await UserModel.find({
+          _id: { $in: viewerIds }
+        })
+          .select("phone")
+          .lean();
+
+        // STEP 4: HOST + GUEST PHONE NUMBERS
+        const phoneNumbers = [
+          updatedOrder?.phone_no,
+          phoneNo,
+          ...users.map(user => user.phone)
+        ]
+          .filter(Boolean)
+          .map(phone => String(phone).trim())
+          .filter(Boolean);
+
+        const uniquePhoneNumbers = [...new Set(phoneNumbers)];
+
+
+        // STEP 5: SEND EVENT CAPSULE UPDATE
+        if (uniquePhoneNumbers.length > 0) {
+
+          const results = await Promise.all(
+            uniquePhoneNumbers.map(mobile =>
+              sendWhatsApp(
+                mobile,
+                "event_capsule_update",
+                eventName
+              )
+            )
+          );
+
+          console.log(
+            "[WEBLINK WHATSAPP] Event capsule results:",
+            results
+          );
+
+          console.log(
+            "[WEBLINK WHATSAPP] Event:",
+            eventName
+          );
+
+          console.log(
+            "[WEBLINK WHATSAPP] Total recipients:",
+            uniquePhoneNumbers.length
+          );
+
+        }
+
+      }
+
+    }
+
   }
+
 
   return results;
   // await new Promise(resolve => setImmediate(resolve));

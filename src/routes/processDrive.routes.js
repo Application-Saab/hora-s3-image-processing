@@ -3,7 +3,10 @@ const router = express.Router();
 const { handleDriveFolderUpload, uploadSingleImage, processSupplierS3Folder, processSupplierOrderS3Folder } = require("../services/drive.service");
 const Folder = require("../models/folder");
 const Order = require("../models/order");
+const User = require("../models/user");
+const EventinvitesModel = require("../models/event-invite");
 const fs = require("fs");
+const { sendWhatsApp } = require("../utils/whatsappservice");
 const { uploadFileToS3, generateThumbnail, upload, generateVideoPreview, getVideoDuration, resizeImage, generateThumbnailVenue } = require("../utils/auth.util");
 const { initiateMultipartUpload, completeMultipartUpload } = require('./videoUpload');
 const multer = require("multer");
@@ -101,6 +104,17 @@ router.post("/process-drive", async (req, res) => {
       console.log("✅ Drive processing completed:", vendorId);
     } catch (err) {
       console.error("❌ Drive processing failed:", err.message);
+      await Folder.updateOne(
+        { _id: mainFolderId },
+        {
+          $set: {
+            status: "failed",
+            statusReason: err.message || "Unknown processing error"
+          }
+        }
+      );
+
+      console.log("Folder status set to failed:", mainFolderId);
     }
   });
 });
@@ -757,7 +771,10 @@ router.post("/upload", upload.array("files"), async (req, res) => {
       phoneNo,
       isWeblink = true,
       fileId,
+      isLastFile,
     } = req.body;
+
+    const shouldSendWhatsApp = isLastFile === "true";
 
     if (!fileId) {
       return res.status(400).json({
@@ -959,6 +976,95 @@ router.post("/upload", upload.array("files"), async (req, res) => {
           },
           { new: true },
         );
+
+        if (
+          shouldSendWhatsApp &&
+          updatedDoc?.status === "done" &&
+          isWeblink === "true"
+        ) {
+          try {
+
+
+            // PASTE EVENT NAME CODE HERE
+            let eventName = "";
+
+            if (folder.eventId) {
+              const eventDoc = await EventinvitesModel.findById(folder.eventId).lean();
+
+              if (eventDoc?.hostName) {
+                eventName = eventDoc.hostName;
+              }
+            }
+
+            if (!eventName) {
+              const order = await Order.findOne({
+                order_id: folder.orderId,
+              }).lean();
+
+              if (order?.eventName) {
+                eventName = order.eventName;
+              }
+            }
+
+            if (!eventName || !eventName.trim()) {
+              console.log("[WEBLINK WHATSAPP] Event name not found. Skipping WhatsApp.");
+            }
+            else {
+
+            // Get host + guest IDs from folder
+            const folderWithViewers = await Folder.findById(mainFolderId)
+              .select("viewedBy")
+              .lean();
+
+            const viewerIds = (folderWithViewers?.viewedBy || [])
+              .map((viewer) => viewer.userId)
+              .filter(Boolean);
+
+            // Get host and guest phone numbers
+            const users = await User.find({
+              _id: { $in: viewerIds },
+            })
+              .select("phone")
+              .lean();
+
+              // Get order phone number
+              const order = await Order.findOne({
+                order_id: folder.orderId,
+              })
+                .select("phone_no")
+                .lean();
+
+            const phoneNumbers = [
+              phoneNo,
+              order?.phone_no,
+              ...users.map((user) => user.phone),
+            ]
+              .filter(Boolean)
+              .map((phone) => String(phone).trim())
+              .filter(Boolean);
+
+              const uniquePhoneNumbers = [...new Set(phoneNumbers)];
+
+            const results = await Promise.all(
+              uniquePhoneNumbers.map((mobile) =>
+                sendWhatsApp(
+                  mobile,
+                  "event_capsule_update",
+                  eventName
+                )
+              )
+            );
+
+            console.log("[WEBLINK WHATSAPP] Results:", results);
+          }
+          } catch (whatsappError) {
+            console.error(
+              "[WEBLINK WHATSAPP] Error:",
+              whatsappError.message
+            );
+          }
+        }
+
 
         uploadedFiles.push(updatedDoc);
       } catch (error) {
