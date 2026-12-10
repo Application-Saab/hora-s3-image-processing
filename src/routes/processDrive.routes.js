@@ -1445,7 +1445,7 @@ router.post("/generate-small-thumbnails-for-capsuleSlider", async (req, res) => 
           type: "image",
           status: "done",
         }).select(
-          "_id originalKey smallThumbnailKey smallThumbnailUrl"
+          "_id originalKey mediumThumbnailKey mediumThumbnailUrl"
         );
 
         console.log(
@@ -1468,8 +1468,8 @@ router.post("/generate-small-thumbnails-for-capsuleSlider", async (req, res) => 
 
             // Already generated
             if (
-              item.smallThumbnailKey &&
-              item.smallThumbnailUrl
+              item.mediumThumbnailKey &&
+              item.mediumThumbnailUrl
             ) {
               folderSkipped++;
               totalSkipped++;
@@ -1510,9 +1510,9 @@ router.post("/generate-small-thumbnails-for-capsuleSlider", async (req, res) => 
               outputFilePath,
               0,
               {
-                width: 150,
-                height: 150,
-                quality: 75,
+                width: 306,
+                height: 306,
+                quality: 80,
                 fit: "cover",
               }
             );
@@ -1525,8 +1525,8 @@ router.post("/generate-small-thumbnails-for-capsuleSlider", async (req, res) => 
 
             const baseName = fileName.replace(/\.[^.]+$/, "");
 
-            const smallThumbnailKey =
-              `${folderPrefix}/small_thumbnails/${baseName}_150.webp`;
+            const mediumThumbnailKey =
+              `${folderPrefix}/306_/${baseName}.webp`;
 
             // 4. Upload thumbnail to S3
             const thumbnailBuffer = fs.readFileSync(
@@ -1536,15 +1536,15 @@ router.post("/generate-small-thumbnails-for-capsuleSlider", async (req, res) => 
             await s3Client.send(
               new PutObjectCommand({
                 Bucket: BUCKET_NAME,
-                Key: smallThumbnailKey,
+                Key: mediumThumbnailKey,
                 Body: thumbnailBuffer,
                 ContentType: "image/webp",
               })
             );
 
             // 5. Create thumbnail URL
-            const smallThumbnailUrl =
-              `https://${BUCKET_NAME}.s3.eu-north-1.amazonaws.com/${smallThumbnailKey
+            const mediumThumbnailUrl =
+              `https://${BUCKET_NAME}.s3.eu-north-1.amazonaws.com/${mediumThumbnailKey
                 .split("/")
                 .map(encodeURIComponent)
                 .join("/")}`;
@@ -1554,8 +1554,8 @@ router.post("/generate-small-thumbnails-for-capsuleSlider", async (req, res) => 
               { _id: item._id },
               {
                 $set: {
-                  smallThumbnailUrl,
-                  smallThumbnailKey,
+                  mediumThumbnailUrl,
+                  mediumThumbnailKey,
                 },
               }
             );

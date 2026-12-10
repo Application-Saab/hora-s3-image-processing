@@ -25,6 +25,7 @@ const {
   compressVideoInChunks,
   create2880Image,
   rotateImageInPlace,
+  generateThumbnailVenue,
 } = require("../utils/auth.util.js");
 const apiKey = process.env.GOOGLE_DRIVE_API_KEY;
 const sheetApikey = process.env.GOOGLE_SCRIPT_DEPLOYMENT_ID;
@@ -452,6 +453,7 @@ async function handleDriveFolderUpload(
       // ================= IMAGE =================
       if (isImage) {
         let path2880;
+        let image306Path;
         try {
           // File Paths for all variations
           thumbnailPath = path.join(tempDir, `thumb_${driveFileId}.webp`);
@@ -459,6 +461,10 @@ async function handleDriveFolderUpload(
           
           const fileName2880 = `2880_${driveFileId}.jpeg`;
           const thumbFileName = `thumb_${driveFileId}.webp`;
+
+          image306Path = path.join(tempDir, `306_${driveFileId}.webp`);
+
+          const fileName306 = `306_${driveFileId}.webp`;
 
           // STEP 3: Create 2880 image once
           await create2880Image(filePath, path2880);
@@ -485,6 +491,20 @@ async function handleDriveFolderUpload(
             0
           );
 
+
+          // Generate 306x306 image
+          await generateThumbnailVenue(
+            path2880,
+            image306Path,
+            0,
+            {
+              width: 306,
+              height: 306,
+              quality: 80,
+              fit: "cover"
+            }
+          );
+
           console.log(
             "STEP 5 VARIATIONS GENERATED SUCCESSFULLY:",
             file.name
@@ -509,11 +529,40 @@ async function handleDriveFolderUpload(
           );
 
 
+          const upload306 = uploadFileToS3(
+            image306Path,
+            fileName306,
+            folderPath,
+            phoneNo,
+            "image/webp"
+          );
+
+
           // Wait for all 4 uploads to finish
-          const [thumb, res2880] = await Promise.all([
+          // const [thumb, res2880, res306, res150] = await Promise.all([
+          //   uploadThumb,
+          //   upload2880,
+          //   upload306,
+          //   upload150,
+          // ]);
+
+          const uploadResults = await Promise.allSettled([
             uploadThumb,
             upload2880,
+            upload306,
           ]);
+
+          const failedUpload = uploadResults.find(
+            result => result.status === "rejected"
+          );
+
+          if (failedUpload) {
+            throw failedUpload.reason;
+          }
+
+          const [thumb, res2880, res306] = uploadResults.map(
+            result => result.value
+          );
 
           console.log("STEP 6 ALL 4 S3 UPLOADS COMPLETE", file.name);
 
@@ -540,6 +589,10 @@ async function handleDriveFolderUpload(
 
                   thumbnailImageUrl: thumb?.Location || null,
                   thumbnailKey: thumb?.Key || null,
+
+      // 306px image
+      mediumThumbnailUrl: res306?.Location || null,
+      mediumThumbnailKey: res306?.Key || null,
 
                   videoClipUrl: null,
                   videoClipKey: null,
@@ -600,6 +653,10 @@ async function handleDriveFolderUpload(
             await deleteFileWithRetry(path2880);
           }
 
+          if (image306Path && fs.existsSync(image306Path)) {
+            await deleteFileWithRetry(image306Path);
+          }
+
           return { type: "image", fileName: originalName };
         }
         catch (error) {
@@ -607,6 +664,10 @@ async function handleDriveFolderUpload(
           if (filePath && fs.existsSync(filePath)) await deleteFileWithRetry(filePath).catch(() => { });
           if (thumbnailPath && fs.existsSync(thumbnailPath)) await deleteFileWithRetry(thumbnailPath).catch(() => { });
           if (path2880 && fs.existsSync(path2880)) await deleteFileWithRetry(path2880).catch(() => { });
+
+          if (image306Path && fs.existsSync(image306Path)) {
+            await deleteFileWithRetry(image306Path).catch(() => { });
+          }
 
           console.log('image upload error', error);
           throw error;

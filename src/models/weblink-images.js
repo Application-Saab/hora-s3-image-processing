@@ -76,12 +76,13 @@ const weblinkSchema = new mongoose.Schema(
       trim: true,
     },
 
-    smallThumbnailUrl: {
+
+    mediumThumbnailUrl: {
       type: String,
       default: "",
     },
 
-    smallThumbnailKey: {
+    mediumThumbnailKey: {
       type: String,
       default: "",
     },
