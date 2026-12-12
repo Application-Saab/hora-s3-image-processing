@@ -414,6 +414,61 @@ const generateThumbnail = async (
   }
 };
 
+
+// =======================
+// Generate Thumbnail
+// =======================
+const generateThumbnail306 = async (
+  inputPath,
+  outputPath,
+  rotation = 0
+) => {
+  if (inputPath && fs.existsSync(inputPath)) {
+    console.log("inputPath =====", inputPath, "EXISTS OR NOT ", fs.existsSync(inputPath));
+  }
+
+  try {
+    let image = sharp(inputPath);
+
+    if ([90, 180, 270].includes(rotation)) {
+      console.log(
+        `🔄 THUMBNAIL ROTATION APPLYING: ${rotation}°`
+      );
+
+      image = image.rotate(rotation);
+    } else {
+      image = image.rotate();
+    }
+
+    const outputBuffer = await image
+      .resize({
+        width: 306,
+        height: 306,
+        fit: "cover",
+        withoutEnlargement: true
+      })
+      .webp({ quality: 80 })
+      .withMetadata({ orientation: 1 })
+      .toBuffer();
+
+    await fsPromise.writeFile(outputPath, outputBuffer);
+
+    console.log(
+      `Thumbnail saved at: ${outputPath} (Size: ${(
+        outputBuffer.length / 1024
+      ).toFixed(2)} KB)`
+    );
+  } catch (error) {
+    console.error(
+      "Error generating thumbnail:",
+      error
+    );
+
+    throw error;
+  }
+};
+
+
 const generateThumbnailVenue = async (
   inputPath,
   outputPath,
@@ -642,4 +697,5 @@ module.exports = {
   compressVideoInChunks,
   create2880Image,
   rotateImageInPlace,
+  generateThumbnail306,
 };

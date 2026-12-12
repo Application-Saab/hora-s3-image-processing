@@ -7,7 +7,7 @@ const User = require("../models/user");
 const EventinvitesModel = require("../models/event-invite");
 const fs = require("fs");
 const { sendWhatsApp } = require("../utils/whatsappservice");
-const { uploadFileToS3, generateThumbnail, upload, generateVideoPreview, getVideoDuration, resizeImage, generateThumbnailVenue } = require("../utils/auth.util");
+const { uploadFileToS3, generateThumbnail, upload, generateVideoPreview, getVideoDuration, resizeImage, generateThumbnailVenue, generateThumbnail306 } = require("../utils/auth.util");
 const { initiateMultipartUpload, completeMultipartUpload } = require('./videoUpload');
 const multer = require("multer");
 const path = require("path");
@@ -1389,6 +1389,7 @@ router.post("/resize-and-clean-original-images", async (req, res) => {
 });
 
 
+
 router.post("/generate-small-thumbnails-for-capsuleSlider", async (req, res) => {
   const { mainFolderIds } = req.body;
 
@@ -1466,19 +1467,9 @@ router.post("/generate-small-thumbnails-for-capsuleSlider", async (req, res) => 
               continue;
             }
 
-            // Already generated
-            if (
-              item.mediumThumbnailKey &&
-              item.mediumThumbnailUrl
-            ) {
-              folderSkipped++;
-              totalSkipped++;
-              continue;
-            }
-
             console.log(`Processing image: ${item._id}`);
 
-            // 1. Download original image from S3
+            // 1. Download original 2880 image from S3
             const getResponse = await s3Client.send(
               new GetObjectCommand({
                 Bucket: BUCKET_NAME,
@@ -1504,17 +1495,11 @@ router.post("/generate-small-thumbnails-for-capsuleSlider", async (req, res) => 
 
             fs.writeFileSync(inputFilePath, imageBuffer);
 
-            // 2. Generate 150x150 thumbnail
-            await generateThumbnailVenue(
+            // 2. Generate fresh 306x306 thumbnail
+            await generateThumbnail306(
               inputFilePath,
               outputFilePath,
-              0,
-              {
-                width: 306,
-                height: 306,
-                quality: 80,
-                fit: "cover",
-              }
+              0
             );
 
             // 3. Create new S3 key
@@ -1522,13 +1507,12 @@ router.post("/generate-small-thumbnails-for-capsuleSlider", async (req, res) => 
             const fileName = keyParts.pop();
 
             const folderPrefix = keyParts.join("/");
-
             const baseName = fileName.replace(/\.[^.]+$/, "");
 
-            const mediumThumbnailKey =
-              `${folderPrefix}/306_/${baseName}.webp`;
+            const newThumbnailKey =
+              `${folderPrefix}/306_new/${baseName}.webp`;
 
-            // 4. Upload thumbnail to S3
+            // 4. Upload new 306x306 thumbnail to S3
             const thumbnailBuffer = fs.readFileSync(
               outputFilePath
             );
@@ -1536,35 +1520,52 @@ router.post("/generate-small-thumbnails-for-capsuleSlider", async (req, res) => 
             await s3Client.send(
               new PutObjectCommand({
                 Bucket: BUCKET_NAME,
-                Key: mediumThumbnailKey,
+                Key: newThumbnailKey,
                 Body: thumbnailBuffer,
                 ContentType: "image/webp",
               })
             );
 
-            // 5. Create thumbnail URL
-            const mediumThumbnailUrl =
-              `https://${BUCKET_NAME}.s3.eu-north-1.amazonaws.com/${mediumThumbnailKey
+            // 5. Create new thumbnail URL
+            const newThumbnailUrl =
+              `https://${BUCKET_NAME}.s3.eu-north-1.amazonaws.com/${newThumbnailKey
                 .split("/")
                 .map(encodeURIComponent)
                 .join("/")}`;
 
-            // 6. Update only new fields
+            // 6. Update MongoDB with new thumbnail details
             await Weblink.updateOne(
               { _id: item._id },
               {
                 $set: {
-                  mediumThumbnailUrl,
-                  mediumThumbnailKey,
+                  mediumThumbnailKey: newThumbnailKey,
+                  mediumThumbnailUrl: newThumbnailUrl,
                 },
               }
             );
+
+            // 7. Delete old thumbnail from S3
+            if (
+              item.mediumThumbnailKey &&
+              item.mediumThumbnailKey !== newThumbnailKey
+            ) {
+              await s3Client.send(
+                new DeleteObjectCommand({
+                  Bucket: BUCKET_NAME,
+                  Key: item.mediumThumbnailKey,
+                })
+              );
+
+              console.log(
+                `Old thumbnail deleted: ${item.mediumThumbnailKey}`
+              );
+            }
 
             folderProcessed++;
             totalProcessed++;
 
             console.log(
-              `Thumbnail generated successfully: ${item._id}`
+              `306x306 thumbnail generated successfully: ${item._id}`
             );
 
           } catch (singleFileError) {
@@ -1614,10 +1615,12 @@ router.post("/generate-small-thumbnails-for-capsuleSlider", async (req, res) => 
       totalFailed,
       totalSkipped,
     });
+
   })().catch((error) => {
     console.error("Migration background error:", error);
   });
 });
+
 
 
 router.post('/initiate', initiateMultipartUpload);
