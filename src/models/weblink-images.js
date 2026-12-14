@@ -14,14 +14,13 @@ const weblinkSchema = new mongoose.Schema(
     },
     driveFileId: {
       type: String,
-      index: true
+      index: true,
     },
     orderId: {
       type: String, // changed from ObjectId
       ref: "order",
       required: true,
       index: true,
-
     },
 
     fileId: {
@@ -52,7 +51,6 @@ const weblinkSchema = new mongoose.Schema(
       type: String,
       enum: ["image", "video"],
       default: "",
-
       index: true,
     },
 
@@ -63,7 +61,7 @@ const weblinkSchema = new mongoose.Schema(
 
     originalKey: {
       type: String,
-      default: ""
+      default: "",
     },
 
     thumbnailImageUrl: {
@@ -76,7 +74,6 @@ const weblinkSchema = new mongoose.Schema(
       trim: true,
     },
 
-
     mediumThumbnailUrl: {
       type: String,
       default: "",
@@ -86,6 +83,28 @@ const weblinkSchema = new mongoose.Schema(
       type: String,
       default: "",
     },
+
+    // Custom square thumbnail sizes (300 to 600)
+    image300Url: { type: String, trim: true, default: "" },
+    image300Key: { type: String, trim: true, default: "" },
+
+    image350Url: { type: String, trim: true, default: "" },
+    image350Key: { type: String, trim: true, default: "" },
+
+    image400Url: { type: String, trim: true, default: "" },
+    image400Key: { type: String, trim: true, default: "" },
+
+    image450Url: { type: String, trim: true, default: "" },
+    image450Key: { type: String, trim: true, default: "" },
+
+    image500Url: { type: String, trim: true, default: "" },
+    image500Key: { type: String, trim: true, default: "" },
+
+    image550Url: { type: String, trim: true, default: "" },
+    image550Key: { type: String, trim: true, default: "" },
+
+    image600Url: { type: String, trim: true, default: "" },
+    image600Key: { type: String, trim: true, default: "" },
 
     videoClipUrl: {
       type: String,
@@ -97,8 +116,8 @@ const weblinkSchema = new mongoose.Schema(
       trim: true,
     },
 
-    inclusionType:{
-      type:String,
+    inclusionType: {
+      type: String,
       default: "",
     },
     duration: {
@@ -120,7 +139,7 @@ const weblinkSchema = new mongoose.Schema(
     shareCount: { type: Number, default: 0 },
     statusReason: {
       type: String,
-      default: null
+      default: null,
     },
   },
   {
@@ -129,11 +148,9 @@ const weblinkSchema = new mongoose.Schema(
   }
 );
 
-
 weblinkSchema.index(
   { driveFileId: 1, orderId: 1 },
   { unique: true }
 );
-
 
 module.exports = mongoose.model("weblinks", weblinkSchema);

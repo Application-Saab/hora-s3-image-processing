@@ -1510,7 +1510,7 @@ router.post("/generate-small-thumbnails-for-capsuleSlider", async (req, res) => 
             const baseName = fileName.replace(/\.[^.]+$/, "");
 
             const newThumbnailKey =
-              `${folderPrefix}/306_new/${baseName}.webp`;
+              `${folderPrefix}/480_newTwo/${baseName}.webp`;
 
             // 4. Upload new 306x306 thumbnail to S3
             const thumbnailBuffer = fs.readFileSync(

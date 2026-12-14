@@ -414,17 +414,26 @@ const generateThumbnail = async (
   }
 };
 
-
 // =======================
 // Generate Thumbnail
+// =======================
+// =======================
+// Generate Thumbnail (Defined ABOVE the route)
 // =======================
 const generateThumbnail306 = async (
   inputPath,
   outputPath,
-  rotation = 0
+  rotation = 0,
+  width = 450,
+  height = 450
 ) => {
   if (inputPath && fs.existsSync(inputPath)) {
-    console.log("inputPath =====", inputPath, "EXISTS OR NOT ", fs.existsSync(inputPath));
+    console.log(
+      "inputPath =====",
+      inputPath,
+      "EXISTS OR NOT ",
+      fs.existsSync(inputPath)
+    );
   }
 
   try {
@@ -434,7 +443,6 @@ const generateThumbnail306 = async (
       console.log(
         `🔄 THUMBNAIL ROTATION APPLYING: ${rotation}°`
       );
-
       image = image.rotate(rotation);
     } else {
       image = image.rotate();
@@ -442,22 +450,29 @@ const generateThumbnail306 = async (
 
     const outputBuffer = await image
       .resize({
-        width: 306,
-        height: 306,
+        width,
+        height,
         fit: "cover",
-        withoutEnlargement: true
+        position: sharp.strategy.entropy,
+        kernel: sharp.kernel.lanczos3,
+        withoutEnlargement: false,
       })
-      .webp({ quality: 80 })
-      .withMetadata({ orientation: 1 })
+      .sharpen(0.8)
+      .webp({
+        lossless: true,
+        effort: 4,
+      })
       .toBuffer();
 
     await fsPromise.writeFile(outputPath, outputBuffer);
 
     console.log(
-      `Thumbnail saved at: ${outputPath} (Size: ${(
+      `Thumbnail (${width}x${height}) saved at: ${outputPath} (Size: ${(
         outputBuffer.length / 1024
       ).toFixed(2)} KB)`
     );
+
+    return outputPath;
   } catch (error) {
     console.error(
       "Error generating thumbnail:",
@@ -467,7 +482,6 @@ const generateThumbnail306 = async (
     throw error;
   }
 };
-
 
 const generateThumbnailVenue = async (
   inputPath,
@@ -528,6 +542,24 @@ async function create2880Image(inputPath, outputPath) {
       withoutEnlargement: true
     })
     .jpeg({ quality: 85 })
+    .withMetadata()
+    .toFile(outputPath);
+}
+
+
+async function createCustomSizeImage(
+  inputPath,
+  outputPath,
+  { width, height, withoutEnlargement = true, quality = 85 } = {}
+) {
+  await sharp(inputPath)
+    .resize({
+      ...(width ? { width } : {}),
+      ...(height ? { height } : {}),
+      ...(width && height ? { fit: "fill" } : {}),
+      withoutEnlargement,
+    })
+    .jpeg({ quality })
     .withMetadata()
     .toFile(outputPath);
 }
@@ -698,4 +730,5 @@ module.exports = {
   create2880Image,
   rotateImageInPlace,
   generateThumbnail306,
+  createCustomSizeImage,
 };

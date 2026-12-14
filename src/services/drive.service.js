@@ -26,6 +26,7 @@ const {
   create2880Image,
   rotateImageInPlace,
   generateThumbnailVenue,
+  generateThumbnail306,
 } = require("../utils/auth.util.js");
 const apiKey = process.env.GOOGLE_DRIVE_API_KEY;
 const sheetApikey = process.env.GOOGLE_SCRIPT_DEPLOYMENT_ID;
@@ -304,6 +305,23 @@ async function detectImageOrientation(filePath) {
 }
 
 
+async function createCustomSizeImage(
+  inputPath,
+  outputPath,
+  { width, height, withoutEnlargement = false, quality = 82 } = {}
+) {
+  await sharp(inputPath)
+    .resize({
+      ...(width ? { width } : {}),
+      ...(height ? { height } : {}),
+      ...(width && height ? { fit: "fill" } : {}),
+      withoutEnlargement,
+    })
+    .webp({ quality })
+    .toFile(outputPath);
+}
+
+
 async function handleDriveFolderUpload(
   folderUrl,
   vendorId,
@@ -451,30 +469,31 @@ async function handleDriveFolderUpload(
       const isVideo = file.mimeType.startsWith("video/") || file.name.match(/\.(mp4|mov|mkv|webm)$/i);
 
       // ================= IMAGE =================
+      // ================= IMAGE =================
       if (isImage) {
+        const THUMBNAIL_SIZES = [300, 350, 400, 450, 500, 550, 600];
         let path2880;
-        let image306Path;
+        let sizedImages = [];
+
         try {
-          // File Paths for all variations
           thumbnailPath = path.join(tempDir, `thumb_${driveFileId}.webp`);
           path2880 = path.join(tempDir, `2880_${driveFileId}.jpg`);
-          
+
           const fileName2880 = `2880_${driveFileId}.jpeg`;
           const thumbFileName = `thumb_${driveFileId}.webp`;
 
-          image306Path = path.join(tempDir, `306_${driveFileId}.webp`);
-
-          const fileName306 = `306_${driveFileId}.webp`;
+          sizedImages = THUMBNAIL_SIZES.map((size) => ({
+            size,
+            localPath: path.join(tempDir, `${size}_${driveFileId}.webp`),
+            s3FileName: `${size}_${driveFileId}.webp`,
+          }));
 
           // STEP 3: Create 2880 image once
           await create2880Image(filePath, path2880);
 
           // STEP 4: Orientation API on same 2880 image
-          const orientationResult =
-            await detectImageOrientation(path2880);
-
-          const rotation =
-            Number(orientationResult?.rotation || 0);
+          const orientationResult = await detectImageOrientation(path2880);
+          const rotation = Number(orientationResult?.rotation || 0);
 
           console.log("ONNX ROTATION:", rotation);
           console.log("ONNX CONFIDENCE:", orientationResult?.confidence);
@@ -484,34 +503,20 @@ async function handleDriveFolderUpload(
           // STEP 5: Rotate same 2880 file
           await rotateImageInPlace(path2880, rotation);
 
-          // STEP 6: Generate thumbnail from final 2880
-          await generateThumbnail(
-            path2880,
-            thumbnailPath,
-            0
-          );
-
-
-          // Generate 306x306 image
-          await generateThumbnailVenue(
-            path2880,
-            image306Path,
-            0,
-            {
-              width: 306,
-              height: 306,
-              quality: 80,
-              fit: "cover"
-            }
-          );
+          // STEP 6: Generate main thumbnail + all custom sizes using generateThumbnail306
+          await Promise.all([
+            generateThumbnail(path2880, thumbnailPath, 0),
+            ...sizedImages.map(({ size, localPath }) =>
+              generateThumbnail306(path2880, localPath, 0, size, size)
+            ),
+          ]);
 
           console.log(
-            "STEP 5 VARIATIONS GENERATED SUCCESSFULLY:",
+            "STEP 5 ALL VARIATIONS (300-600) GENERATED SUCCESSFULLY:",
             file.name
           );
 
-
-
+          // STEP 7: Upload to S3
           const uploadThumb = uploadFileToS3(
             thumbnailPath,
             thumbFileName,
@@ -528,51 +533,48 @@ async function handleDriveFolderUpload(
             "image/jpeg"
           );
 
-
-          const upload306 = uploadFileToS3(
-            image306Path,
-            fileName306,
-            folderPath,
-            phoneNo,
-            "image/webp"
+          const uploadSizedPromises = sizedImages.map(({ localPath, s3FileName }) =>
+            uploadFileToS3(
+              localPath,
+              s3FileName,
+              folderPath,
+              phoneNo,
+              "image/webp"
+            )
           );
-
-
-          // Wait for all 4 uploads to finish
-          // const [thumb, res2880, res306, res150] = await Promise.all([
-          //   uploadThumb,
-          //   upload2880,
-          //   upload306,
-          //   upload150,
-          // ]);
 
           const uploadResults = await Promise.allSettled([
             uploadThumb,
             upload2880,
-            upload306,
+            ...uploadSizedPromises,
           ]);
 
           const failedUpload = uploadResults.find(
-            result => result.status === "rejected"
+            (result) => result.status === "rejected"
           );
 
           if (failedUpload) {
             throw failedUpload.reason;
           }
 
-          const [thumb, res2880, res306] = uploadResults.map(
-            result => result.value
+          const [thumb, res2880, ...sizedUploadResults] = uploadResults.map(
+            (result) => result.value
           );
 
-          console.log("STEP 6 ALL 4 S3 UPLOADS COMPLETE", file.name);
+          const sizedDbFields = {};
+          THUMBNAIL_SIZES.forEach((size, idx) => {
+            sizedDbFields[`image${size}Url`] = sizedUploadResults[idx]?.Location || null;
+            sizedDbFields[`image${size}Key`] = sizedUploadResults[idx]?.Key || null;
+          });
 
+          console.log("STEP 6 ALL S3 UPLOADS COMPLETE", file.name);
           console.log("STEP 7 DB INSERT START", file.name);
 
           try {
             const result = await WebLink.updateOne(
               {
                 driveFileId,
-                orderId: orderId.toString()
+                orderId: orderId.toString(),
               },
               {
                 $set: {
@@ -590,9 +592,10 @@ async function handleDriveFolderUpload(
                   thumbnailImageUrl: thumb?.Location || null,
                   thumbnailKey: thumb?.Key || null,
 
-      // 306px image
-      mediumThumbnailUrl: res306?.Location || null,
-      mediumThumbnailKey: res306?.Key || null,
+                  mediumThumbnailUrl: sizedDbFields.image300Url,
+                  mediumThumbnailKey: sizedDbFields.image300Key,
+
+                  ...sizedDbFields,
 
                   videoClipUrl: null,
                   videoClipKey: null,
@@ -600,17 +603,17 @@ async function handleDriveFolderUpload(
                   mainFolderId,
 
                   status: "done",
-                }
+                },
               },
               { upsert: false, new: true, rawResult: true }
             );
 
             console.log("INSERTED DOC =====", result);
-
           } catch (error) {
-            console.log('create document error ------- image -------', error);
+            console.log("create document error ------- image -------", error);
             throw error;
           }
+
           console.log("STEP 8 DB INSERT DONE", file.name);
           uploadedImageCount++;
           hasNewFileUploaded = true;
@@ -643,33 +646,35 @@ async function handleDriveFolderUpload(
             }
           }
 
-          if (filePath && fs.existsSync(filePath)) {
-            await deleteFileWithRetry(filePath);
-          }
-          if (thumbnailPath && fs.existsSync(thumbnailPath)) {
-            await deleteFileWithRetry(thumbnailPath);
-          }
-          if (path2880 && fs.existsSync(path2880)) {
-            await deleteFileWithRetry(path2880);
-          }
+          const tempFilesToDelete = [
+            filePath,
+            thumbnailPath,
+            path2880,
+            ...sizedImages.map((item) => item.localPath),
+          ];
 
-          if (image306Path && fs.existsSync(image306Path)) {
-            await deleteFileWithRetry(image306Path);
+          for (const tempFile of tempFilesToDelete) {
+            if (tempFile && fs.existsSync(tempFile)) {
+              await deleteFileWithRetry(tempFile);
+            }
           }
 
           return { type: "image", fileName: originalName };
-        }
-        catch (error) {
-          // Cleanup on Failure
-          if (filePath && fs.existsSync(filePath)) await deleteFileWithRetry(filePath).catch(() => { });
-          if (thumbnailPath && fs.existsSync(thumbnailPath)) await deleteFileWithRetry(thumbnailPath).catch(() => { });
-          if (path2880 && fs.existsSync(path2880)) await deleteFileWithRetry(path2880).catch(() => { });
+        } catch (error) {
+          const tempFilesToDelete = [
+            filePath,
+            thumbnailPath,
+            path2880,
+            ...sizedImages.map((item) => item.localPath),
+          ];
 
-          if (image306Path && fs.existsSync(image306Path)) {
-            await deleteFileWithRetry(image306Path).catch(() => { });
+          for (const tempFile of tempFilesToDelete) {
+            if (tempFile && fs.existsSync(tempFile)) {
+              await deleteFileWithRetry(tempFile).catch(() => { });
+            }
           }
 
-          console.log('image upload error', error);
+          console.log("image upload error", error);
           throw error;
         }
       }
