@@ -1421,16 +1421,22 @@ router.post("/generate-small-thumbnails-for-capsuleSlider", async (req, res) => 
 
   res.status(202).json({
     success: true,
-    message: "Small thumbnail migration started",
+    message: "Small thumbnail migration from S3 started",
     totalFolders: folderIds.length,
     mainFolderIds: folderIds,
   });
 
-  // Background migration
+  // Background migration (Source: S3 originalKey -> 600 & 150)
   (async () => {
     let totalProcessed = 0;
     let totalFailed = 0;
     let totalSkipped = 0;
+
+    const buildS3Url = (s3Key) =>
+      `https://${BUCKET_NAME}.s3.eu-north-1.amazonaws.com/${s3Key
+        .split("/")
+        .map(encodeURIComponent)
+        .join("/")}`;
 
     for (const mainFolderId of folderIds) {
       console.log(`\nStarting folder: ${mainFolderId}`);
@@ -1445,7 +1451,7 @@ router.post("/generate-small-thumbnails-for-capsuleSlider", async (req, res) => 
           type: "image",
           status: "done",
         }).select(
-          "_id originalKey mediumThumbnailKey mediumThumbnailUrl"
+          "_id originalKey thumbnailImageUrl600 thumbnailImageUrl600Key thumbnailImageUrl150 thumbnailImageUrl150Key"
         );
 
         console.log(
@@ -1454,31 +1460,34 @@ router.post("/generate-small-thumbnails-for-capsuleSlider", async (req, res) => 
 
         for (const item of items) {
           let inputFilePath = null;
-          let outputFilePath = null;
+          let output600Path = null;
+          let output150Path = null;
 
           try {
             const originalKey = item.originalKey;
 
-            // Original key missing
             if (!originalKey) {
               folderSkipped++;
               totalSkipped++;
               continue;
             }
 
-            // Already generated
-            if (
-              item.mediumThumbnailKey &&
-              item.mediumThumbnailUrl
-            ) {
+            const has600 =
+              Boolean(item.thumbnailImageUrl600) &&
+              Boolean(item.thumbnailImageUrl600Key);
+            const has150 =
+              Boolean(item.thumbnailImageUrl150) &&
+              Boolean(item.thumbnailImageUrl150Key);
+
+            if (has600 && has150) {
               folderSkipped++;
               totalSkipped++;
               continue;
             }
 
-            console.log(`Processing image: ${item._id}`);
+            console.log(`Processing from S3: ${originalKey}`);
 
-            // 1. Download original image from S3
+            // 1. Fetch 2880 image directly from S3 (no Google Drive)
             const getResponse = await s3Client.send(
               new GetObjectCommand({
                 Bucket: BUCKET_NAME,
@@ -1486,114 +1495,122 @@ router.post("/generate-small-thumbnails-for-capsuleSlider", async (req, res) => 
               })
             );
 
-            const imageBuffer = await streamToBuffer(
-              getResponse.Body
-            );
-
+            const imageBuffer = await streamToBuffer(getResponse.Body);
             const tempId = item._id.toString();
 
-            inputFilePath = path.join(
-              os.tmpdir(),
-              `small_input_${tempId}.webp`
-            );
-
-            outputFilePath = path.join(
-              os.tmpdir(),
-              `small_output_${tempId}.webp`
-            );
-
+            inputFilePath = path.join(os.tmpdir(), `s3_2880_${tempId}.jpg`);
             fs.writeFileSync(inputFilePath, imageBuffer);
 
-            // 2. Generate 150x150 thumbnail
-            await generateThumbnailVenue(
-              inputFilePath,
-              outputFilePath,
-              0,
-              {
-                width: 306,
-                height: 306,
-                quality: 80,
-                fit: "cover",
-              }
-            );
-
-            // 3. Create new S3 key
             const keyParts = originalKey.split("/");
-            const fileName = keyParts.pop();
-
+            const originalFileName = keyParts.pop();
             const folderPrefix = keyParts.join("/");
+            const baseName = originalFileName.replace(/\.[^.]+$/, "");
 
-            const baseName = fileName.replace(/\.[^.]+$/, "");
+            const updateFields = {};
 
-            const mediumThumbnailKey =
-              `${folderPrefix}/306_/${baseName}.webp`;
+            // 2. Resize & upload 600
+            if (!has600) {
+              output600Path = path.join(os.tmpdir(), `600_${tempId}.webp`);
 
-            // 4. Upload thumbnail to S3
-            const thumbnailBuffer = fs.readFileSync(
-              outputFilePath
-            );
+              await generateThumbnailVenue(inputFilePath, output600Path, 0, {
+                width: 600,
+                height: 600,
+                quality: 85,
+                fit: "cover",
+              });
 
-            await s3Client.send(
-              new PutObjectCommand({
-                Bucket: BUCKET_NAME,
-                Key: mediumThumbnailKey,
-                Body: thumbnailBuffer,
-                ContentType: "image/webp",
-              })
-            );
+              const s3Key600 = folderPrefix
+                ? `${folderPrefix}/600_${baseName}.webp`
+                : `600_${baseName}.webp`;
 
-            // 5. Create thumbnail URL
-            const mediumThumbnailUrl =
-              `https://${BUCKET_NAME}.s3.eu-north-1.amazonaws.com/${mediumThumbnailKey
-                .split("/")
-                .map(encodeURIComponent)
-                .join("/")}`;
+              const buf600 = fs.readFileSync(output600Path);
 
-            // 6. Update only new fields
-            await Weblink.updateOne(
-              { _id: item._id },
-              {
-                $set: {
-                  mediumThumbnailUrl,
-                  mediumThumbnailKey,
-                },
-              }
-            );
+              await s3Client.send(
+                new PutObjectCommand({
+                  Bucket: BUCKET_NAME,
+                  Key: s3Key600,
+                  Body: buf600,
+                  ContentType: "image/webp",
+                })
+              );
+
+              updateFields.thumbnailImageUrl600Key = s3Key600;
+              updateFields.thumbnailImageUrl600 = buildS3Url(s3Key600);
+            }
+
+            // 3. Resize & upload 150
+            if (!has150) {
+              output150Path = path.join(os.tmpdir(), `150_${tempId}.webp`);
+
+              await generateThumbnailVenue(inputFilePath, output150Path, 0, {
+                width: 150,
+                height: 150,
+                quality: 85,
+                fit: "cover",
+              });
+
+              const s3Key150 = folderPrefix
+                ? `${folderPrefix}/150_${baseName}.webp`
+                : `150_${baseName}.webp`;
+
+              const buf150 = fs.readFileSync(output150Path);
+
+              await s3Client.send(
+                new PutObjectCommand({
+                  Bucket: BUCKET_NAME,
+                  Key: s3Key150,
+                  Body: buf150,
+                  ContentType: "image/webp",
+                })
+              );
+
+              updateFields.thumbnailImageUrl150Key = s3Key150;
+              updateFields.thumbnailImageUrl150 = buildS3Url(s3Key150);
+            }
+
+            // 4. Store exact S3 keys & URLs in MongoDB
+            if (Object.keys(updateFields).length > 0) {
+              await Weblink.updateOne(
+                { _id: item._id },
+                { $set: updateFields }
+              );
+            }
 
             folderProcessed++;
             totalProcessed++;
-
-            console.log(
-              `Thumbnail generated successfully: ${item._id}`
-            );
-
+            console.log(`Done for ${item._id}`);
           } catch (singleFileError) {
             console.error(
               `Image failed ${item._id}:`,
               singleFileError.message
             );
-
             folderFailed++;
             totalFailed++;
-
           } finally {
-            // Delete local temporary files only
-            if (
-              inputFilePath &&
-              fs.existsSync(inputFilePath)
-            ) {
-              fs.unlinkSync(inputFilePath);
-            }
-
-            if (
-              outputFilePath &&
-              fs.existsSync(outputFilePath)
-            ) {
-              fs.unlinkSync(outputFilePath);
+            for (const fp of [inputFilePath, output600Path, output150Path]) {
+              if (fp && fs.existsSync(fp)) {
+                fs.unlinkSync(fp);
+              }
             }
           }
         }
 
+        // Folder ki saari images complete hone ke baad FolderModel update
+        const hasAnyImageWithOriginalKey = items.some((img) =>
+          Boolean(img.originalKey)
+        );
+
+        if (folderFailed === 0 && hasAnyImageWithOriginalKey) {
+          await Folder.updateOne(
+            { _id: mainFolderId },
+            { $set: { isNewOneLink: true } }
+          );
+          console.log(`Set isNewOneLink = true for folder: ${mainFolderId}`);
+        } else {
+          console.log(
+            `Skipped isNewOneLink = true for folder ${mainFolderId} (failed: ${folderFailed}, hasImages: ${hasAnyImageWithOriginalKey})`
+          );
+        }
       } catch (folderError) {
         console.error(
           `Folder failed ${mainFolderId}:`,
