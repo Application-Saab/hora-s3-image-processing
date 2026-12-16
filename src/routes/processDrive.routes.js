@@ -7,7 +7,9 @@ const User = require("../models/user");
 const EventinvitesModel = require("../models/event-invite");
 const fs = require("fs");
 const { sendWhatsApp } = require("../utils/whatsappservice");
-const { uploadFileToS3, generateThumbnail, upload, generateVideoPreview, getVideoDuration, resizeImage, generateThumbnailVenue, generateThumbnail306 } = require("../utils/auth.util");
+const { uploadFileToS3, generateThumbnail, upload, generateVideoPreview, getVideoDuration, resizeImage, generateThumbnailVenue } = require("../utils/auth.util");
+const sharp = require("sharp");
+const fsPromise = require("fs").promises;
 const { initiateMultipartUpload, completeMultipartUpload } = require('./videoUpload');
 const multer = require("multer");
 const path = require("path");
@@ -1389,6 +1391,114 @@ router.post("/resize-and-clean-original-images", async (req, res) => {
 });
 
 
+const generateThumbnail306 = async (
+  inputPath,
+  outputPath,
+  rotation = 0,
+  width = 600,
+  height = 600
+) => {
+  if (inputPath && fs.existsSync(inputPath)) {
+    console.log(
+      "inputPath =====",
+      inputPath,
+      "EXISTS OR NOT ",
+      fs.existsSync(inputPath)
+    );
+  }
+
+  try {
+    let image = sharp(inputPath);
+
+    if ([90, 180, 270].includes(rotation)) {
+      console.log(
+        `🔄 THUMBNAIL ROTATION APPLYING: ${rotation}°`
+      );
+      image = image.rotate(rotation);
+    } else {
+      image = image.rotate();
+    }
+
+    // const outputBuffer = await image
+    //   .resize({
+    //     width,
+    //     height,
+    //     fit: "cover",
+    //     position: sharp.strategy.entropy,
+    //     kernel: sharp.kernel.lanczos3,
+    //     withoutEnlargement: false,
+    //   })
+    //   .sharpen(0.8)
+    //   .webp({
+    //     lossless: true,
+    //     effort: 4,
+    //   })
+    //   .toBuffer();
+
+
+
+
+    // const outputBuffer = await image
+    //   .resize({
+    //     width,
+    //     height,
+    //     fit: "contain",
+    //     position: "centre",
+    //     background: { r: 255, g: 255, b: 255, alpha: 1 },
+    //     kernel: sharp.kernel.lanczos3,
+    //     withoutEnlargement: false,
+    //   })
+    //   .sharpen(0.8)
+    //   .webp({
+    //     lossless: true,
+    //     effort: 4,
+    //   })
+    //   .toBuffer();
+
+
+
+    const outputBuffer = await image
+      .resize({
+        width,
+        height,
+        fit: "contain",
+        position: "centre",
+        background: { r: 0, g: 0, b: 0, alpha: 0 },
+        kernel: sharp.kernel.lanczos3,
+        withoutEnlargement: false,
+      })
+      .sharpen(0.8)
+      .webp({
+        lossless: true,
+        effort: 4,
+      })
+      .toBuffer();
+
+
+
+
+
+    await fsPromise.writeFile(outputPath, outputBuffer);
+
+    console.log(
+      `Thumbnail (${width}x${height}) saved at: ${outputPath} (Size: ${(
+        outputBuffer.length / 1024
+      ).toFixed(2)} KB)`
+    );
+
+    return outputPath;
+  } catch (error) {
+    console.error(
+      "Error generating thumbnail:",
+      error
+    );
+
+    throw error;
+  }
+};
+
+
+
 
 router.post("/generate-small-thumbnails-for-capsuleSlider", async (req, res) => {
   const { mainFolderIds } = req.body;
@@ -1446,154 +1556,172 @@ router.post("/generate-small-thumbnails-for-capsuleSlider", async (req, res) => 
           type: "image",
           status: "done",
         }).select(
-          "_id originalKey mediumThumbnailKey mediumThumbnailUrl"
+          "_id originalKey mediumThumbnailKey mediumThumbnailUrl thumbnailImageUrl"
         );
 
         console.log(
           `Found ${items.length} images in folder ${mainFolderId}`
         );
 
-        for (const item of items) {
-          let inputFilePath = null;
-          let outputFilePath = null;
 
-          try {
-            const originalKey = item.originalKey;
+        const BATCH_SIZE = 5;
 
-            // Original key missing
-            if (!originalKey) {
-              folderSkipped++;
-              totalSkipped++;
-              continue;
-            }
+        for (let i = 0; i < items.length; i += BATCH_SIZE) {
+          const batch = items.slice(i, i + BATCH_SIZE);
 
-            console.log(`Processing image: ${item._id}`);
+          console.log(
+            `Starting batch ${Math.floor(i / BATCH_SIZE) + 1}, total images: ${batch.length}`
+          );
 
-            // 1. Download original 2880 image from S3
-            const getResponse = await s3Client.send(
-              new GetObjectCommand({
-                Bucket: BUCKET_NAME,
-                Key: originalKey,
-              })
-            );
+          await Promise.all(
+            batch.map(async (item) => {
+              let inputFilePath = null;
+              let outputFilePath = null;
 
-            const imageBuffer = await streamToBuffer(
-              getResponse.Body
-            );
+              try {
+                const originalKey = item.originalKey;
 
-            const tempId = item._id.toString();
+                // Original key missing
+                if (!originalKey) {
+                  folderSkipped++;
+                  totalSkipped++;
+                  return;
+                }
 
-            inputFilePath = path.join(
-              os.tmpdir(),
-              `small_input_${tempId}.webp`
-            );
+                console.log(`Processing image: ${item._id}`);
 
-            outputFilePath = path.join(
-              os.tmpdir(),
-              `small_output_${tempId}.webp`
-            );
+                // 1. Download original image from S3
+                const getResponse = await s3Client.send(
+                  new GetObjectCommand({
+                    Bucket: BUCKET_NAME,
+                    Key: originalKey,
+                  })
+                );
 
-            fs.writeFileSync(inputFilePath, imageBuffer);
+                const imageBuffer = await streamToBuffer(
+                  getResponse.Body
+                );
 
-            // 2. Generate fresh 306x306 thumbnail
-            await generateThumbnail306(
-              inputFilePath,
-              outputFilePath,
-              0
-            );
+                const tempId = item._id.toString();
 
-            // 3. Create new S3 key
-            const keyParts = originalKey.split("/");
-            const fileName = keyParts.pop();
+                inputFilePath = path.join(
+                  os.tmpdir(),
+                  `small_input_${tempId}.webp`
+                );
 
-            const folderPrefix = keyParts.join("/");
-            const baseName = fileName.replace(/\.[^.]+$/, "");
+                outputFilePath = path.join(
+                  os.tmpdir(),
+                  `small_output_${tempId}.webp`
+                );
 
-            const newThumbnailKey =
-              `${folderPrefix}/480_newTwo/${baseName}.webp`;
+                fs.writeFileSync(inputFilePath, imageBuffer);
 
-            // 4. Upload new 306x306 thumbnail to S3
-            const thumbnailBuffer = fs.readFileSync(
-              outputFilePath
-            );
 
-            await s3Client.send(
-              new PutObjectCommand({
-                Bucket: BUCKET_NAME,
-                Key: newThumbnailKey,
-                Body: thumbnailBuffer,
-                ContentType: "image/webp",
-              })
-            );
+                await generateThumbnailVenue(
+                  inputFilePath,
+                  outputFilePath,
+                  0,
+                  {
+                    width: 600,
+                    height: 600,
+                    quality: 85,
+                    fit: "cover",
+                  }
+                );
 
-            // 5. Create new thumbnail URL
-            const newThumbnailUrl =
-              `https://${BUCKET_NAME}.s3.eu-north-1.amazonaws.com/${newThumbnailKey
-                .split("/")
-                .map(encodeURIComponent)
-                .join("/")}`;
+                // 2. Generate fresh 306x306 thumbnail
+                // await generateThumbnail306(
+                //   inputFilePath,
+                //   outputFilePath,
+                //   0
+                // );
 
-            // 6. Update MongoDB with new thumbnail details
-            await Weblink.updateOne(
-              { _id: item._id },
-              {
-                $set: {
-                  mediumThumbnailKey: newThumbnailKey,
-                  mediumThumbnailUrl: newThumbnailUrl,
-                },
+                // 3. Create new S3 key
+                const keyParts = originalKey.split("/");
+                const fileName = keyParts.pop();
+
+                const folderPrefix = keyParts.join("/");
+                const baseName = fileName.replace(/\.[^.]+$/, "");
+
+                const newThumbnailKey =
+                  `${folderPrefix}/600_testThirdOne/${baseName}.webp`;
+
+                // 4. Upload new thumbnail to S3
+                const thumbnailBuffer = fs.readFileSync(
+                  outputFilePath
+                );
+
+                await s3Client.send(
+                  new PutObjectCommand({
+                    Bucket: BUCKET_NAME,
+                    Key: newThumbnailKey,
+                    Body: thumbnailBuffer,
+                    ContentType: "image/webp",
+                  })
+                );
+
+                // 5. Create new thumbnail URL
+                const newThumbnailUrl =
+                  `https://${BUCKET_NAME}.s3.eu-north-1.amazonaws.com/${newThumbnailKey
+                    .split("/")
+                    .map(encodeURIComponent)
+                    .join("/")}`;
+
+                // 6. Update MongoDB
+                await Weblink.updateOne(
+                  { _id: item._id },
+                  {
+                    $set: {
+                      thumbnailImageUrl: newThumbnailUrl,
+                    },
+                  }
+                );
+
+                folderProcessed++;
+                totalProcessed++;
+
+                console.log(
+                  `306x306 thumbnail generated successfully: ${item._id}`
+                );
+
+              } catch (singleFileError) {
+                console.error(
+                  `Image failed ${item._id}:`,
+                  singleFileError.message
+                );
+
+                folderFailed++;
+                totalFailed++;
+
+              } finally {
+                // Delete local temporary files only
+                if (
+                  inputFilePath &&
+                  fs.existsSync(inputFilePath)
+                ) {
+                  fs.unlinkSync(inputFilePath);
+                }
+
+                if (
+                  outputFilePath &&
+                  fs.existsSync(outputFilePath)
+                ) {
+                  fs.unlinkSync(outputFilePath);
+                }
               }
-            );
+            })
+          );
 
-            // 7. Delete old thumbnail from S3
-            if (
-              item.mediumThumbnailKey &&
-              item.mediumThumbnailKey !== newThumbnailKey
-            ) {
-              await s3Client.send(
-                new DeleteObjectCommand({
-                  Bucket: BUCKET_NAME,
-                  Key: item.mediumThumbnailKey,
-                })
-              );
-
-              console.log(
-                `Old thumbnail deleted: ${item.mediumThumbnailKey}`
-              );
+          console.log(
+            `Batch completed: ${Math.floor(i / BATCH_SIZE) + 1}`,
+            {
+              totalProcessed,
+              totalFailed,
+              totalSkipped,
             }
-
-            folderProcessed++;
-            totalProcessed++;
-
-            console.log(
-              `306x306 thumbnail generated successfully: ${item._id}`
-            );
-
-          } catch (singleFileError) {
-            console.error(
-              `Image failed ${item._id}:`,
-              singleFileError.message
-            );
-
-            folderFailed++;
-            totalFailed++;
-
-          } finally {
-            // Delete local temporary files only
-            if (
-              inputFilePath &&
-              fs.existsSync(inputFilePath)
-            ) {
-              fs.unlinkSync(inputFilePath);
-            }
-
-            if (
-              outputFilePath &&
-              fs.existsSync(outputFilePath)
-            ) {
-              fs.unlinkSync(outputFilePath);
-            }
-          }
+          );
         }
+
 
       } catch (folderError) {
         console.error(
