@@ -76,15 +76,24 @@ const weblinkSchema = new mongoose.Schema(
       trim: true,
     },
 
-
-    mediumThumbnailUrl: {
+    thumbnailImageUrl600: {
       type: String,
-      default: "",
+      trim: true,
     },
 
-    mediumThumbnailKey: {
+    thumbnailImageUrl600Key: {
       type: String,
-      default: "",
+      trim: true,
+    },
+
+    thumbnailImageUrl150: {
+      type: String,
+      trim: true,
+    },
+
+    thumbnailImageUrl150Key: {
+      type: String,
+      trim: true,
     },
 
     videoClipUrl: {

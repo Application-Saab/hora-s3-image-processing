@@ -11,6 +11,10 @@ const FolderSchema = new mongoose.Schema(
       required: true,
       trim: true,
     },
+    isNewOneLink: {
+      type: Boolean,
+      default: false,
+    },
     viewedBy: {
       type: [String], // userIds
       default: [],
